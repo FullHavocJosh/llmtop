@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -39,6 +40,11 @@ struct SlotData {
   std::int64_t n_prompt_cache = 0;
   std::int64_t n_prompt_processed = 0;
 };
+
+std::string auth_header() {
+  const char* key = getenv("LLMTOP_API_KEY");
+  return key ? "Bearer " + std::string(key) : "";
+}
 
 // Parse a /slots response defensively: field names and nesting have shifted
 // across llama.cpp versions, so probe the known spellings and default to
@@ -164,7 +170,7 @@ void LlamaCppSource::poll() {
   bool have_slots = false;
   std::vector<SlotData> slots;
   auto rs = cpr::Get(cpr::Url{base_ + "/slots"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs});
+                     cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{{"Authorization", auth_header()}});
   if (rs.error.code == cpr::ErrorCode::OK && rs.status_code > 0) {
     reachable = true;
     if (rs.status_code == 200) {
@@ -174,6 +180,8 @@ void LlamaCppSource::poll() {
       } catch (const nlohmann::json::exception&) {
         note = "/slots returned malformed JSON";
       }
+    } else if (rs.status_code == 401) {
+      note = "/slots authentication failed";
     } else {
       note = "/slots disabled — start the server with --slots";
     }
@@ -235,7 +243,7 @@ void LlamaCppSource::poll() {
   std::int64_t kv_tokens = -1;
   int processing = 0, deferred = 0;
   auto rm = cpr::Get(cpr::Url{base_ + "/metrics"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs});
+                     cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{{"Authorization", auth_header()}});
   if (rm.error.code == cpr::ErrorCode::OK && rm.status_code > 0) {
     reachable = true;
     if (rm.status_code == 200) {
@@ -262,6 +270,8 @@ void LlamaCppSource::poll() {
       kv_tokens = kvt < 0 ? -1 : static_cast<std::int64_t>(kvt);
       processing = static_cast<int>(metric(m, "llamacpp:requests_processing", 0));
       deferred = static_cast<int>(metric(m, "llamacpp:requests_deferred", 0));
+    } else if (rm.status_code == 401) {
+      note = "/metrics authentication failed";
     } else if (note.empty()) {
       note = "/metrics disabled — start the server with --metrics";
     } else {
@@ -277,7 +287,7 @@ void LlamaCppSource::poll() {
   // /props with 503, and we must not give up on that.
   if (reachable && !props_tried_) {
     auto rp = cpr::Get(cpr::Url{base_ + "/props"}, cpr::Timeout{kTimeoutMs},
-                       cpr::ConnectTimeout{kTimeoutMs});
+                       cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{{"Authorization", auth_header()}});
     if (rp.error.code == cpr::ErrorCode::OK) {
       if (rp.status_code == 200) {
         props_tried_ = true;
@@ -293,6 +303,9 @@ void LlamaCppSource::poll() {
           }
         } catch (const nlohmann::json::exception&) {
         }
+      } else if (rp.status_code == 401) {
+        // endpoint disabled or auth failed
+        props_tried_ = true;
       } else if (rp.status_code == 404 || rp.status_code == 501 ||
                  rp.status_code == 403) {
         props_tried_ = true;  // endpoint disabled on this server build
