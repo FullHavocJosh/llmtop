@@ -66,3 +66,8 @@ target_link_libraries(llmtop PRIVATE
   Threads::Threads
   ${CMAKE_DL_LIBS}
 )
+
+if(APPLE)
+  target_sources(llmtop PRIVATE src/sources/macgpu_source.cpp)
+  target_link_libraries(llmtop PRIVATE "-framework IOKit" "-framework CoreFoundation")
+endif()

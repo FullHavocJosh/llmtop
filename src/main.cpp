@@ -9,6 +9,9 @@
 #include "jthread_compat.hpp"
 #include "sources/demo_source.hpp"
 #include "sources/llamacpp_source.hpp"
+#ifdef __APPLE__
+#include "sources/macgpu_source.hpp"
+#endif
 #include "sources/nvml_source.hpp"
 #include "sources/ollama_source.hpp"
 #include "sources/source.hpp"
@@ -64,8 +67,13 @@ int main(int argc, char** argv) {
   if (opts.demo) {
     sources.push_back(std::make_unique<DemoSource>(state));
   } else {
-    if (!opts.no_nvml)
+    if (!opts.no_nvml) {
+#ifdef __APPLE__
+      sources.push_back(std::make_unique<MacGpuSource>(state));
+#else
       sources.push_back(std::make_unique<NvmlSource>(state));
+#endif
+    }
     sources.push_back(std::make_unique<LlamaCppSource>(state, opts.llamacpp_url));
     sources.push_back(std::make_unique<OllamaSource>(state, opts.ollama_url));
   }
