@@ -16,6 +16,10 @@ namespace llmtop {
 // completes, which would render a live generation as zero followed by one
 // huge spike. Counter deltas remain as fallback for servers without slot
 // token counts.
+//
+// A router-mode server (GET /props reports role "router") only answers /slots
+// and /metrics for a named model, so GET /models picks a loaded one first and
+// the queries pass autoload=false: monitoring must never load a model.
 class LlamaCppSource final : public Source {
  public:
   LlamaCppSource(AppState& state, std::string base_url);
@@ -33,6 +37,8 @@ class LlamaCppSource final : public Source {
   std::string base_;
   std::string model_;       // fetched from /props once per online phase
   bool props_tried_ = false;
+  bool router_ = false;
+  std::string router_model_;  // id of the loaded model queried in router mode
   std::unordered_map<int, SlotTrack> track_;
   std::chrono::steady_clock::time_point prev_slots_time_{};
   bool have_prev_slots_ = false;
