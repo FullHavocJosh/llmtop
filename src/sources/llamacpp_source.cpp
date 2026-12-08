@@ -169,27 +169,108 @@ void LlamaCppSource::poll() {
   std::string error;
   std::string note;
 
+  // --- /props: which model is loaded, or is this a router ---
+  // Retried every poll until it definitively succeeds or the endpoint turns
+  // out not to exist — during model load the server is reachable but answers
+  // /props with 503, and we must not give up on that.
+  if (!props_tried_) {
+    auto rp = cpr::Get(cpr::Url{base_ + "/props"}, cpr::Timeout{kTimeoutMs},
+                       cpr::ConnectTimeout{kTimeoutMs}, auth_header());
+    if (rp.error.code == cpr::ErrorCode::OK) {
+      if (rp.status_code == 200) {
+        props_tried_ = true;
+        try {
+          auto j = nlohmann::json::parse(rp.text);
+          if (j.value("role", std::string{}) == "router") {
+            router_ = true;
+          } else {
+            std::string path = j.value("model_path", std::string{});
+            // prefer the model's own metadata name; works whenever the server
+            // runs on this machine (the common case for a local monitor)
+            model_ = gguf_general_name(path);
+            if (model_.empty()) {
+              std::string name = j.value("model_alias", std::string{});
+              model_ = pretty_model_name(name.empty() ? path : name);
+            }
+          }
+        } catch (const nlohmann::json::exception&) {
+        }
+      } else if (rp.status_code == 404 || rp.status_code == 501 ||
+                 rp.status_code == 403 || rp.status_code == 401) {
+        props_tried_ = true;  // endpoint disabled on this server build
+      }
+    }
+  }
+
+  // --- /models: in router mode, pick the loaded model to ask about ---
+  // autoload=false keeps the monitor from ever making the router load one.
+  cpr::Parameters query;
+  bool query_model = !router_;
+  if (router_) {
+    std::string picked;
+    auto rl = cpr::Get(cpr::Url{base_ + "/models"}, cpr::Timeout{kTimeoutMs},
+                       cpr::ConnectTimeout{kTimeoutMs}, auth_header());
+    if (rl.error.code == cpr::ErrorCode::OK && rl.status_code > 0) {
+      reachable = true;
+      if (rl.status_code == 200) {
+        try {
+          auto j = nlohmann::json::parse(rl.text);
+          for (const auto& jm : j.at("data")) {
+            std::string id = jm.value("id", std::string{});
+            auto status = jm.value("status", nlohmann::json::object());
+            if (id.empty() || status.value("value", std::string{}) != "loaded")
+              continue;
+            if (picked.empty() || id == router_model_)
+              picked = id;  // stay on the previous model while it is loaded
+          }
+        } catch (const nlohmann::json::exception&) {
+          note = "/models returned malformed JSON";
+        }
+      }
+      if (rl.status_code == 401)
+        note = "/models unauthorized: set LLMTOP_API_KEY";
+      else if (picked.empty() && note.empty())
+        note = "router: no model loaded";
+    } else {
+      error = short_error(rl.error);
+    }
+    if (picked != router_model_) {
+      router_model_ = picked;
+      track_.clear();
+      have_prev_slots_ = false;
+      have_prev_metrics_ = false;
+    }
+    model_ = pretty_model_name(router_model_);
+    if (!router_model_.empty()) {
+      query = cpr::Parameters{{"model", router_model_}, {"autoload", "false"}};
+      query_model = true;
+    }
+  }
+
   // --- /slots ---
   bool have_slots = false;
   std::vector<SlotData> slots;
-  auto rs = cpr::Get(cpr::Url{base_ + "/slots"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs}, auth_header());
-  if (rs.error.code == cpr::ErrorCode::OK && rs.status_code > 0) {
-    reachable = true;
-    if (rs.status_code == 200) {
-      try {
-        slots = parse_slots(nlohmann::json::parse(rs.text));
-        have_slots = true;
-      } catch (const nlohmann::json::exception&) {
-        note = "/slots returned malformed JSON";
+  if (query_model) {
+    auto rs = cpr::Get(cpr::Url{base_ + "/slots"}, query,
+                       cpr::Timeout{kTimeoutMs},
+                       cpr::ConnectTimeout{kTimeoutMs}, auth_header());
+    if (rs.error.code == cpr::ErrorCode::OK && rs.status_code > 0) {
+      reachable = true;
+      if (rs.status_code == 200) {
+        try {
+          slots = parse_slots(nlohmann::json::parse(rs.text));
+          have_slots = true;
+        } catch (const nlohmann::json::exception&) {
+          note = "/slots returned malformed JSON";
+        }
+      } else if (rs.status_code == 401) {
+        note = "/slots unauthorized: set LLMTOP_API_KEY";
+      } else {
+        note = "/slots disabled — start the server with --slots";
       }
-    } else if (rs.status_code == 401) {
-      note = "/slots unauthorized: set LLMTOP_API_KEY";
     } else {
-      note = "/slots disabled — start the server with --slots";
+      error = short_error(rs.error);
     }
-  } else {
-    error = short_error(rs.error);
   }
 
   // --- live rates from per-slot token counters ---
@@ -245,77 +326,54 @@ void LlamaCppSource::poll() {
   double metrics_gen = 0, metrics_prompt = 0, kv_ratio = -1;
   std::int64_t kv_tokens = -1;
   int processing = 0, deferred = 0;
-  auto rm = cpr::Get(cpr::Url{base_ + "/metrics"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs}, auth_header());
-  if (rm.error.code == cpr::ErrorCode::OK && rm.status_code > 0) {
-    reachable = true;
-    if (rm.status_code == 200) {
-      have_metrics = true;
-      auto m = parse_prometheus_text(rm.text);
-      double predicted_total = metric(m, "llamacpp:tokens_predicted_total", -1);
-      double prompt_total = metric(m, "llamacpp:prompt_tokens_total", -1);
-      auto mnow = clock::now();
-      if (have_prev_metrics_ && predicted_total >= 0) {
-        double dt = std::chrono::duration<double>(mnow - prev_metrics_time_).count();
-        if (dt > 0.05) {
-          metrics_gen = std::max(0.0, (predicted_total - prev_predicted_total_) / dt);
-          metrics_prompt = std::max(0.0, (prompt_total - prev_prompt_total_) / dt);
+  if (query_model) {
+    auto rm = cpr::Get(cpr::Url{base_ + "/metrics"}, query,
+                       cpr::Timeout{kTimeoutMs},
+                       cpr::ConnectTimeout{kTimeoutMs}, auth_header());
+    if (rm.error.code == cpr::ErrorCode::OK && rm.status_code > 0) {
+      reachable = true;
+      if (rm.status_code == 200) {
+        have_metrics = true;
+        auto m = parse_prometheus_text(rm.text);
+        double predicted_total = metric(m, "llamacpp:tokens_predicted_total", -1);
+        double prompt_total = metric(m, "llamacpp:prompt_tokens_total", -1);
+        auto mnow = clock::now();
+        if (have_prev_metrics_ && predicted_total >= 0) {
+          double dt = std::chrono::duration<double>(mnow - prev_metrics_time_).count();
+          if (dt > 0.05) {
+            metrics_gen = std::max(0.0, (predicted_total - prev_predicted_total_) / dt);
+            metrics_prompt = std::max(0.0, (prompt_total - prev_prompt_total_) / dt);
+          }
         }
+        if (predicted_total >= 0) {
+          prev_predicted_total_ = predicted_total;
+          prev_prompt_total_ = std::max(0.0, prompt_total);
+          prev_metrics_time_ = mnow;
+          have_prev_metrics_ = true;
+        }
+        kv_ratio = metric(m, "llamacpp:kv_cache_usage_ratio", -1);
+        double kvt = metric(m, "llamacpp:kv_cache_tokens", -1);
+        kv_tokens = kvt < 0 ? -1 : static_cast<std::int64_t>(kvt);
+        processing = static_cast<int>(metric(m, "llamacpp:requests_processing", 0));
+        deferred = static_cast<int>(metric(m, "llamacpp:requests_deferred", 0));
+      } else if (rm.status_code == 401) {
+        note = "/metrics unauthorized: set LLMTOP_API_KEY";
+      } else if (note.empty()) {
+        note = "/metrics disabled — start the server with --metrics";
+      } else {
+        note = "/slots and /metrics disabled — start the server with --slots --metrics";
       }
-      if (predicted_total >= 0) {
-        prev_predicted_total_ = predicted_total;
-        prev_prompt_total_ = std::max(0.0, prompt_total);
-        prev_metrics_time_ = mnow;
-        have_prev_metrics_ = true;
-      }
-      kv_ratio = metric(m, "llamacpp:kv_cache_usage_ratio", -1);
-      double kvt = metric(m, "llamacpp:kv_cache_tokens", -1);
-      kv_tokens = kvt < 0 ? -1 : static_cast<std::int64_t>(kvt);
-      processing = static_cast<int>(metric(m, "llamacpp:requests_processing", 0));
-      deferred = static_cast<int>(metric(m, "llamacpp:requests_deferred", 0));
-    } else if (rm.status_code == 401) {
-      note = "/metrics unauthorized: set LLMTOP_API_KEY";
-    } else if (note.empty()) {
-      note = "/metrics disabled — start the server with --metrics";
-    } else {
-      note = "/slots and /metrics disabled — start the server with --slots --metrics";
+    } else if (!reachable) {
+      error = short_error(rm.error);
     }
-  } else if (!reachable) {
-    error = short_error(rm.error);
   }
 
-  // --- /props: which model is loaded ---
-  // Retried every poll until it definitively succeeds or the endpoint turns
-  // out not to exist — during model load the server is reachable but answers
-  // /props with 503, and we must not give up on that.
-  if (reachable && !props_tried_) {
-    auto rp = cpr::Get(cpr::Url{base_ + "/props"}, cpr::Timeout{kTimeoutMs},
-                       cpr::ConnectTimeout{kTimeoutMs}, auth_header());
-    if (rp.error.code == cpr::ErrorCode::OK) {
-      if (rp.status_code == 200) {
-        props_tried_ = true;
-        try {
-          auto j = nlohmann::json::parse(rp.text);
-          std::string path = j.value("model_path", std::string{});
-          // prefer the model's own metadata name; works whenever the server
-          // runs on this machine (the common case for a local monitor)
-          model_ = gguf_general_name(path);
-          if (model_.empty()) {
-            std::string name = j.value("model_alias", std::string{});
-            model_ = pretty_model_name(name.empty() ? path : name);
-          }
-        } catch (const nlohmann::json::exception&) {
-        }
-      } else if (rp.status_code == 404 || rp.status_code == 501 ||
-                 rp.status_code == 403 || rp.status_code == 401) {
-        props_tried_ = true;  // endpoint disabled on this server build
-      }
-    }
-  }
   if (!reachable) {
     have_prev_metrics_ = false;
     props_tried_ = false;  // re-resolve the model after a reconnect
     model_.clear();
+    router_ = false;
+    router_model_.clear();
   }
 
   double gen_tps = slot_counters ? slot_gen_rate : metrics_gen;

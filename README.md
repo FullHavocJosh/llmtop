@@ -8,7 +8,7 @@ screen.
 
 ![demo](docs/demo.gif)
 
-*(recorded from `llmtop --demo` — no GPU or server required)*
+_(recorded from `llmtop --demo` — no GPU or server required)_
 
 ## What it shows
 
@@ -17,7 +17,7 @@ screen.
 - **Throughput (llama.cpp)** — big live tokens/s number, separate scrolling
   graphs for generation and prompt processing, KV-cache usage, active/queued
   requests. Rates are computed live from per-slot token counters (`/slots`),
-  so the graph moves *while* a request streams — not only when it completes
+  so the graph moves _while_ a request streams — not only when it completes
   (the `/metrics` counters, used as fallback, only flush per request).
 - **Slots & models** — the loaded llama.cpp model and every slot with its
   state and a context-fill mini-gauge, plus each Ollama-resident model with
@@ -58,11 +58,11 @@ llmtop [options]
   --version / --help
 ```
 
-| Key | Action |
-| --- | ------ |
-| `q` | quit |
-| `1` `2` `3` | focus a panel |
-| `+` / `-` | change poll interval by 100 ms |
+| Key         | Action                         |
+| ----------- | ------------------------------ |
+| `q`         | quit                           |
+| `1` `2` `3` | focus a panel                  |
+| `+` / `-`   | change poll interval by 100 ms |
 
 ### llama.cpp setup
 
@@ -74,6 +74,8 @@ llama-server -m model.gguf --slots --metrics
 
 Without `--slots`/`--metrics` llmtop still runs and tells you which flag is
 missing. Ollama needs no configuration — `/api/ps` is always available.
+
+In router mode llmtop shows the loaded model and never loads one.
 
 ### Demo mode
 
