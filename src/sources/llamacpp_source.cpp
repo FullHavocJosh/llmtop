@@ -1,6 +1,7 @@
 #include "sources/llamacpp_source.hpp"
 
 #include <cpr/cpr.h>
+#include <cstdlib>
 
 #include <algorithm>
 #include <cstdint>
@@ -18,6 +19,15 @@ namespace llmtop {
 namespace {
 
 constexpr long kTimeoutMs = 500;
+
+// Build an Authorization header from LLMTOP_API_KEY if set.
+std::string get_auth_header() {
+  const char* key = std::getenv("LLMTOP_API_KEY");
+  if (key) {
+    return std::string("Authorization: Bearer ") + std::string(key);
+  }
+  return std::string{};
+}
 
 double metric(const std::unordered_map<std::string, double>& m,
               const char* name, double fallback) {
@@ -163,8 +173,13 @@ void LlamaCppSource::poll() {
   // --- /slots ---
   bool have_slots = false;
   std::vector<SlotData> slots;
+  auto auth_header = get_auth_header();
+  std::map<std::string, std::string, cpr::CaseInsensitiveCompare> slots_header;
+  if (!auth_header.empty()) {
+    slots_header.emplace("Authorization", auth_header);
+  }
   auto rs = cpr::Get(cpr::Url{base_ + "/slots"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs});
+                     cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{std::move(slots_header)});
   if (rs.error.code == cpr::ErrorCode::OK && rs.status_code > 0) {
     reachable = true;
     if (rs.status_code == 200) {
@@ -174,6 +189,8 @@ void LlamaCppSource::poll() {
       } catch (const nlohmann::json::exception&) {
         note = "/slots returned malformed JSON";
       }
+    } else if (rs.status_code == 401) {
+      note = "authentication required for /slots";
     } else {
       note = "/slots disabled — start the server with --slots";
     }
@@ -234,8 +251,12 @@ void LlamaCppSource::poll() {
   double metrics_gen = 0, metrics_prompt = 0, kv_ratio = -1;
   std::int64_t kv_tokens = -1;
   int processing = 0, deferred = 0;
+  std::map<std::string, std::string, cpr::CaseInsensitiveCompare> metrics_header;
+  if (!auth_header.empty()) {
+    metrics_header.emplace("Authorization", auth_header);
+  }
   auto rm = cpr::Get(cpr::Url{base_ + "/metrics"}, cpr::Timeout{kTimeoutMs},
-                     cpr::ConnectTimeout{kTimeoutMs});
+                     cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{std::move(metrics_header)});
   if (rm.error.code == cpr::ErrorCode::OK && rm.status_code > 0) {
     reachable = true;
     if (rm.status_code == 200) {
@@ -262,10 +283,10 @@ void LlamaCppSource::poll() {
       kv_tokens = kvt < 0 ? -1 : static_cast<std::int64_t>(kvt);
       processing = static_cast<int>(metric(m, "llamacpp:requests_processing", 0));
       deferred = static_cast<int>(metric(m, "llamacpp:requests_deferred", 0));
-    } else if (note.empty()) {
-      note = "/metrics disabled — start the server with --metrics";
+    } else if (rm.status_code == 401) {
+      note = "authentication required for /metrics";
     } else {
-      note = "/slots and /metrics disabled — start the server with --slots --metrics";
+      note = "/metrics disabled — start the server with --metrics";
     }
   } else if (!reachable) {
     error = short_error(rm.error);
@@ -276,8 +297,12 @@ void LlamaCppSource::poll() {
   // out not to exist — during model load the server is reachable but answers
   // /props with 503, and we must not give up on that.
   if (reachable && !props_tried_) {
+    std::map<std::string, std::string, cpr::CaseInsensitiveCompare> props_header;
+    if (!auth_header.empty()) {
+      props_header.emplace("Authorization", auth_header);
+    }
     auto rp = cpr::Get(cpr::Url{base_ + "/props"}, cpr::Timeout{kTimeoutMs},
-                       cpr::ConnectTimeout{kTimeoutMs});
+                       cpr::ConnectTimeout{kTimeoutMs}, cpr::Header{std::move(props_header)});
     if (rp.error.code == cpr::ErrorCode::OK) {
       if (rp.status_code == 200) {
         props_tried_ = true;
@@ -293,6 +318,8 @@ void LlamaCppSource::poll() {
           }
         } catch (const nlohmann::json::exception&) {
         }
+      } else if (rp.status_code == 401) {
+        note = "authentication required for /props";
       } else if (rp.status_code == 404 || rp.status_code == 501 ||
                  rp.status_code == 403) {
         props_tried_ = true;  // endpoint disabled on this server build
