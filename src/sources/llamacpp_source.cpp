@@ -3,6 +3,8 @@
 #include <cpr/cpr.h>
 #include <cstdlib>
 
+#include <cstdlib>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -330,7 +332,7 @@ void LlamaCppSource::poll() {
         // endpoint disabled or auth failed
         props_tried_ = true;
       } else if (rp.status_code == 404 || rp.status_code == 501 ||
-                 rp.status_code == 403) {
+                 rp.status_code == 403 || rp.status_code == 401) {
         props_tried_ = true;  // endpoint disabled on this server build
       }
     }
