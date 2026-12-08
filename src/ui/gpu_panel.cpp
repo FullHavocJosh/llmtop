@@ -11,6 +11,8 @@ using namespace ftxui;
 namespace {
 
 Color temp_color(int temp_c) {
+  if (temp_c < 0)
+    return Color::Default;
   if (temp_c >= 85)
     return Color::Red;
   if (temp_c >= 70)
@@ -23,39 +25,57 @@ Element device_block(const GpuDevice& d, bool show_name) {
       d.mem_total ? static_cast<double>(d.mem_used) / static_cast<double>(d.mem_total)
                   : 0.0;
   Color vram_c = frac_color(vram_frac);
-  Color util_c = frac_color(d.util_pct / 100.0, 0.75, 0.95);
+  Color util_c = d.util_pct < 0 ? Color(Color::Default)
+                                : frac_color(d.util_pct / 100.0, 0.75, 0.95);
 
   Elements rows;
   if (show_name)
     rows.push_back(text(d.name) | bold);
 
-  rows.push_back(hbox({
-      text("VRAM ") | dim,
-      gauge(static_cast<float>(vram_frac)) | color(vram_c) | flex,
-      text(" " + human_bytes(static_cast<double>(d.mem_used)) + " / " +
-           human_bytes(static_cast<double>(d.mem_total)) + " "),
-      text(strf("%3.0f%%", vram_frac * 100)) | color(vram_c) | bold,
-  }));
+  if (d.mem_total) {
+    rows.push_back(hbox({
+        text("VRAM ") | dim,
+        gauge(static_cast<float>(vram_frac)) | color(vram_c) | flex,
+        text(" " + human_bytes(static_cast<double>(d.mem_used)) + " / " +
+             human_bytes(static_cast<double>(d.mem_total)) + " "),
+        text(strf("%3.0f%%", vram_frac * 100)) | color(vram_c) | bold,
+    }));
+  } else {
+    rows.push_back(hbox({
+        text("VRAM ") | dim,
+        gauge(0.0f) | flex,
+        text(" n/a"),
+    }));
+  }
 
-  std::string power = strf("PWR %3.0fW", d.power_w);
-  if (d.power_limit_w > 0)
+  std::string util =
+      d.util_pct < 0 ? "UTIL n/a" : strf("UTIL %3d%%", d.util_pct);
+  std::string temp = d.temp_c < 0 ? "TEMP n/a" : strf("TEMP %2d°C", d.temp_c);
+  std::string power = d.power_w < 0 ? "PWR n/a" : strf("PWR %3.0fW", d.power_w);
+  if (d.power_w >= 0 && d.power_limit_w > 0)
     power += strf(" / %.0fW", d.power_limit_w);
+  std::string sm_clock =
+      d.sm_clock_mhz < 0 ? "SM n/a" : strf("SM %4d MHz", d.sm_clock_mhz);
+  std::string mem_clock =
+      d.mem_clock_mhz < 0 ? "MEM n/a" : strf("MEM %5d MHz", d.mem_clock_mhz);
   rows.push_back(hbox({
-      text(strf("UTIL %3d%%", d.util_pct)) | color(util_c) | bold,
+      text(util) | color(util_c) | bold,
       text("   "),
-      text(strf("TEMP %2d°C", d.temp_c)) | color(temp_color(d.temp_c)) | bold,
+      text(temp) | color(temp_color(d.temp_c)) | bold,
       text("   "),
       text(power) | bold,
       filler(),
-      text(strf("SM %4d MHz · MEM %5d MHz", d.sm_clock_mhz, d.mem_clock_mhz)) |
-          dim,
+      text(sm_clock + " · " + mem_clock) | dim,
   }));
 
   Element util_graph = history_graph(d.util_history.values(), 100.0f, util_c);
   rows.push_back(dbox({
                      util_graph,
                      hbox({filler(),
-                           text(strf(" util %d%% ", d.util_pct)) | dim}),
+                           text(d.util_pct < 0
+                                    ? std::string(" util n/a ")
+                                    : strf(" util %d%% ", d.util_pct)) |
+                               dim}),
                  }) |
                  size(HEIGHT, EQUAL, 5));
   return vbox(std::move(rows));
@@ -70,7 +90,7 @@ Element render_gpu_panel(const Snapshot& s) {
            size(HEIGHT, EQUAL, 3);
   } else if (!s.gpu.available || s.gpu.devices.empty()) {
     std::string status =
-        s.gpu.status.empty() ? "waiting for NVML…" : s.gpu.status;
+        s.gpu.status.empty() ? "waiting for GPU…" : s.gpu.status;
     body = vbox({
                text("no GPU") | bold | center,
                text(status) | dim | center,
