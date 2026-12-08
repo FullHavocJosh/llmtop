@@ -26,7 +26,7 @@ CFTypeRef lookup(CFDictionaryRef dict, const char* key) {
 
 std::int64_t number(CFDictionaryRef dict, const char* key) {
   CFTypeRef v = lookup(dict, key);
-  std::int64_t out = 0;
+  std::int64_t out = -1;
   if (v && CFGetTypeID(v) == CFNumberGetTypeID())
     CFNumberGetValue(static_cast<CFNumberRef>(v), kCFNumberSInt64Type, &out);
   return out;
@@ -99,13 +99,19 @@ void MacGpuSource::poll() {
     if (r.cores > 0)
       d.name += " (" + std::to_string(r.cores) + " cores)";
     d.util_pct = static_cast<int>(r.util);
-    d.mem_used = static_cast<std::uint64_t>(r.mem_used);
-    d.mem_total = total;  // unified memory
-    d.util_history.push(static_cast<float>(d.util_pct));
+    const bool has_mem = r.mem_used >= 0;
+    d.mem_used = has_mem ? static_cast<std::uint64_t>(r.mem_used) : 0;
+    d.mem_total = has_mem ? total : 0;  // unified memory
+    d.temp_c = -1;
+    d.power_w = -1;
+    d.sm_clock_mhz = -1;
+    d.mem_clock_mhz = -1;
+    d.util_history.push(
+        d.util_pct >= 0 ? static_cast<float>(d.util_pct) : 0.0f);
     d.vram_history.push(
-        total ? 100.0f * static_cast<float>(d.mem_used) /
-                    static_cast<float>(total)
-              : 0.0f);
+        d.mem_total ? 100.0f * static_cast<float>(d.mem_used) /
+                          static_cast<float>(d.mem_total)
+                    : 0.0f);
   }
 }
 
