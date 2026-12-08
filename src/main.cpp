@@ -7,6 +7,9 @@
 
 #include "cli.hpp"
 #include "jthread_compat.hpp"
+#ifdef __linux__
+#include "sources/amd_source.hpp"
+#endif
 #include "sources/demo_source.hpp"
 #include "sources/llamacpp_source.hpp"
 #ifdef __APPLE__
@@ -70,6 +73,11 @@ int main(int argc, char** argv) {
     if (!opts.no_nvml) {
 #ifdef __APPLE__
       sources.push_back(std::make_unique<MacGpuSource>(state));
+#elif defined(__linux__)
+      if (AmdSource::should_use())
+        sources.push_back(std::make_unique<AmdSource>(state));
+      else
+        sources.push_back(std::make_unique<NvmlSource>(state));
 #else
       sources.push_back(std::make_unique<NvmlSource>(state));
 #endif

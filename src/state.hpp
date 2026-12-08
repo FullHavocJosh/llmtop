@@ -39,6 +39,8 @@ class RingBuffer {
   std::size_t cap_;
 };
 
+// A negative util_pct, temp_c, power_w, sm_clock_mhz or mem_clock_mhz means the
+// value is not readable; mem_total == 0 means VRAM is not readable.
 struct GpuDevice {
   std::string name;
   std::uint64_t mem_used = 0;
@@ -54,7 +56,7 @@ struct GpuDevice {
 };
 
 struct GpuState {
-  bool available = false;   // NVML loaded and at least one device found
+  bool available = false;   // GPU source ready and at least one device found
   bool disabled = false;    // --no-nvml
   std::string driver_version;
   std::string status;       // human-readable reason when unavailable
